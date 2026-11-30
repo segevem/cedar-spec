@@ -241,17 +241,32 @@ theorem tot_gen_appU (xs ys : List EntityUID) (s l : Nat) :
     Tot (BacktrackGenFor.gen (P := fun m => Cedar.Validation.Relational.Schema.AppendUID xs ys m) (G := SGen) s l) :=
   tot_appU _ _ _ _ _
 
+/-- An equation's total program is its one solution. -/
+theorem tot_run_eq {α : Type} (e : α) : Tot (Specimen.TotalFor.run (P := fun x => x = e) : SGen α) :=
+  tot_pure e
+
+theorem sok_run_eq {α : Type} (e : α) : sok (Specimen.TotalFor.run (P := fun x => x = e) : SGen α) = 1 :=
+  sok_pure e
+
+theorem tot_run_appE (xs ys : List EntityType) :
+    Tot (Specimen.TotalFor.run (P := fun m => Schema.AppendET xs ys m) : SGen (List EntityType)) := by
+  rw [Prob.appendET_run]; exact tot_pure _
+
+theorem tot_run_appU (xs ys : List EntityUID) :
+    Tot (Specimen.TotalFor.run (P := fun m => Schema.AppendUID xs ys m) : SGen (List EntityUID)) := by
+  rw [Prob.appendUID_run]; exact tot_pure _
+
 theorem tot_pickE : ∀ (fuel iS sz : Nat) (b : List (EntityType × List EntityType)), Tot (pickAncestorsGen fuel iS sz b)
   | 0, _, _, _ => by rw [pickAncestorsGen, (worker% gen Schema.PickClosedAncestors [1] eq_def)]; exact tot_outOfFuel
   | f + 1, iS, sz, b => by
     rw [pickAncestorsGen, (worker% gen Schema.PickClosedAncestors [1] eq_def)]
-    rcases sz with _ | s <;> rcases b with _ | ⟨⟨p, ps⟩, b⟩ <;> tot_search [tot_fact% (tot_pickE f), tot_fact% tot_gen_appE]
+    rcases sz with _ | s <;> rcases b with _ | ⟨⟨p, ps⟩, b⟩ <;> tot_search [tot_fact% (tot_pickE f), tot_fact% tot_gen_appE, tot_fact% tot_run_appE]
 
 theorem tot_pickA : ∀ (fuel iS sz : Nat) (b : List (EntityUID × List EntityUID)), Tot (pickActionAncestorsGen fuel iS sz b)
   | 0, _, _, _ => by rw [pickActionAncestorsGen, (worker% gen Schema.PickClosedActionAncestors [1] eq_def)]; exact tot_outOfFuel
   | f + 1, iS, sz, b => by
     rw [pickActionAncestorsGen, (worker% gen Schema.PickClosedActionAncestors [1] eq_def)]
-    rcases sz with _ | s <;> rcases b with _ | ⟨⟨p, ps⟩, b⟩ <;> tot_search [tot_fact% (tot_pickA f), tot_fact% tot_gen_appU]
+    rcases sz with _ | s <;> rcases b with _ | ⟨⟨p, ps⟩, b⟩ <;> tot_search [tot_fact% (tot_pickA f), tot_fact% tot_gen_appU, tot_fact% tot_run_appU]
 
 theorem sok_pickA_nil (f iS sz : Nat) : sok (pickActionAncestorsGen (f + 1) iS sz []) = 1 := by
   rw [pickActionAncestorsGen, (worker% gen Schema.PickClosedActionAncestors [1] eq_def)]
@@ -274,6 +289,70 @@ theorem tot_gen_pickOneA (b : List (EntityUID × List EntityUID)) (s l : Nat) :
   tot_of_sok (sok_pickOneAction _ _ _)
 
 
+/-! ## The total programs the generators draw from (`specimen.preferTotal`) -/
+
+theorem tot_run_pickE : ∀ b : List (EntityType × List EntityType),
+    Tot (Specimen.TotalFor.run (P := fun c => Schema.PickClosedAncestors b c) : SGen (List EntityType))
+  | [] => by
+    show Tot ((worker% total Schema.PickClosedAncestors [1] (Gₘ := SGen)) [])
+    rw [worker% total Schema.PickClosedAncestors [1] eq_def]; exact tot_pure _
+  | (p, ps) :: b => by
+    have ih : Tot ((worker% total Schema.PickClosedAncestors [1] (Gₘ := SGen)) b) := tot_run_pickE b
+    show Tot ((worker% total Schema.PickClosedAncestors [1] (Gₘ := SGen)) ((p, ps) :: b))
+    rw [worker% total Schema.PickClosedAncestors [1] eq_def]
+    refine tot_backtrack fun q hq => ?_
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hq
+    rcases hq with rfl | rfl
+    · exact tot_bind ih fun _ => tot_pure _
+    · exact tot_bind ih fun _ => tot_bind (tot_run_appE _ _) fun _ => tot_pure _
+
+theorem tot_run_pickA : ∀ b : List (EntityUID × List EntityUID),
+    Tot (Specimen.TotalFor.run (P := fun c => Schema.PickClosedActionAncestors b c) : SGen (List EntityUID))
+  | [] => by
+    show Tot ((worker% total Schema.PickClosedActionAncestors [1] (Gₘ := SGen)) [])
+    rw [worker% total Schema.PickClosedActionAncestors [1] eq_def]; exact tot_pure _
+  | (p, ps) :: b => by
+    have ih : Tot ((worker% total Schema.PickClosedActionAncestors [1] (Gₘ := SGen)) b) := tot_run_pickA b
+    show Tot ((worker% total Schema.PickClosedActionAncestors [1] (Gₘ := SGen)) ((p, ps) :: b))
+    rw [worker% total Schema.PickClosedActionAncestors [1] eq_def]
+    refine tot_backtrack fun q hq => ?_
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hq
+    rcases hq with rfl | rfl
+    · exact tot_bind ih fun _ => tot_pure _
+    · exact tot_bind ih fun _ => tot_bind (tot_run_appU _ _) fun _ => tot_pure _
+
+theorem sok_run_pickA_nil :
+    sok (Specimen.TotalFor.run (P := fun c => Schema.PickClosedActionAncestors [] c) : SGen (List EntityUID)) = 1 := by
+  show sok ((worker% total Schema.PickClosedActionAncestors [1] (Gₘ := SGen)) []) = 1
+  rw [worker% total Schema.PickClosedActionAncestors [1] eq_def]; exact sok_pure _
+
+theorem tot_run_selRem {α : Type} [DecidableEq α] : ∀ xs : List α,
+    Tot (Specimen.TotalFor.run (P := fun p : α × List α => Schema.SelectRemove xs p.1 p.2) : SGen (α × List α))
+  | [] => by
+    show Tot ((worker% total Schema.SelectRemove [2, 3] (Gₘ := SGen)) α [])
+    rw [worker% total Schema.SelectRemove [2, 3] eq_def]; exact tot_fail
+  | x :: xs => by
+    have ih : Tot ((worker% total Schema.SelectRemove [2, 3] (Gₘ := SGen)) α xs) := tot_run_selRem xs
+    show Tot ((worker% total Schema.SelectRemove [2, 3] (Gₘ := SGen)) α (x :: xs))
+    rw [worker% total Schema.SelectRemove [2, 3] eq_def]
+    refine tot_backtrack fun q hq => ?_
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hq
+    rcases hq with rfl | rfl
+    · exact tot_pure _
+    · exact tot_bind ih fun _ => tot_pure _
+
+theorem sok_run_selRem {α : Type} [DecidableEq α] (xs : List α) (h : xs ≠ []) :
+    sok (Specimen.TotalFor.run (P := fun p : α × List α => Schema.SelectRemove xs p.1 p.2) : SGen (α × List α)) = 1 := by
+  obtain ⟨x, xs, rfl⟩ := List.exists_cons_of_ne_nil h
+  have ih : Tot ((worker% total Schema.SelectRemove [2, 3] (Gₘ := SGen)) α xs) := tot_run_selRem xs
+  show sok ((worker% total Schema.SelectRemove [2, 3] (Gₘ := SGen)) α (x :: xs)) = 1
+  rw [worker% total Schema.SelectRemove [2, 3] eq_def]
+  refine sok_backtrack_of_sure (fun q hq => ?_) ⟨_, List.mem_cons_self, by simp, sok_pure _⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hq
+  rcases hq with rfl | rfl
+  · exact tot_pure _
+  · exact tot_bind ih fun _ => tot_pure _
+
 /-! ## The entity workers -/
 
 noncomputable abbrev ancestorsGen : ℕ → ℕ → ℕ → HierMode → List (EntityType × List EntityType) → SGen (List EntityType) :=
@@ -291,11 +370,11 @@ theorem tot_anc : ∀ (fuel iS sz : Nat) (r : HierMode) (b : List (EntityType ×
   | 0, _, _, _, _ => by rw [ancestorsGen, (worker% gen SchemaGen.Ancestors [2] eq_def)]; exact tot_outOfFuel
   | f + 1, iS, sz, r, b => by
     rw [ancestorsGen, (worker% gen SchemaGen.Ancestors [2] eq_def)]
-    rcases sz with _ | s <;> rcases r <;> tot_search [tot_fact% tot_gen_pickE, tot_fact% tot_gen_pickOneE]
+    rcases sz with _ | s <;> rcases r <;> tot_search [tot_fact% tot_gen_pickE, tot_fact% tot_run_pickE, tot_fact% tot_gen_pickOneE]
 
 theorem sok_anc02 (f iS sz : Nat) (b : List (EntityType × List EntityType)) : sok (ancestorsModeGen (f + 1) iS sz b) = 1 := by
   rw [ancestorsModeGen, (worker% gen SchemaGen.Ancestors [0, 2] eq_def)]
-  rcases sz with _ | s <;> sok_search [tot_fact% tot_gen_pickE, tot_fact% tot_gen_pickOneE]
+  rcases sz with _ | s <;> sok_search [tot_fact% tot_gen_pickE, tot_fact% tot_run_pickE, tot_fact% tot_gen_pickOneE]
 
 theorem tot_anc02 : ∀ (fuel iS sz : Nat) (b : List (EntityType × List EntityType)), Tot (ancestorsModeGen fuel iS sz b)
   | 0, _, _, _ => by rw [ancestorsModeGen, (worker% gen SchemaGen.Ancestors [0, 2] eq_def)]; exact tot_outOfFuel
@@ -397,31 +476,31 @@ theorem tot_actAnc : ∀ (fuel iS sz : Nat) (r : HierMode) (b : List (EntityUID 
   | 0, _, _, _, _ => by rw [actionAncestorsGen, (worker% gen SchemaGen.ActAncestors [2] eq_def)]; exact tot_outOfFuel
   | f + 1, iS, sz, r, b => by
     rw [actionAncestorsGen, (worker% gen SchemaGen.ActAncestors [2] eq_def)]
-    rcases sz with _ | s <;> rcases r <;> tot_search [tot_fact% tot_gen_pickA, tot_fact% tot_gen_pickOneA]
+    rcases sz with _ | s <;> rcases r <;> tot_search [tot_fact% tot_gen_pickA, tot_fact% tot_run_pickA, tot_fact% tot_gen_pickOneA]
 
 /-- With no actions before it, an action's ancestors are drawn surely, in every mode. -/
 theorem sok_actAnc_nil (f iS sz : Nat) (r : HierMode) : sok (actionAncestorsGen (f + 1) iS sz r []) = 1 := by
   rw [actionAncestorsGen, (worker% gen SchemaGen.ActAncestors [2] eq_def)]
-  rcases sz with _ | s <;> rcases r <;> sok_walk [sok_fact% sok_pickA_nil, sok_fact% sok_pickOneAction]
+  rcases sz with _ | s <;> rcases r <;> sok_walk [sok_fact% sok_pickA_nil, sok_fact% sok_run_pickA_nil, sok_fact% sok_pickOneAction]
 
 theorem tot_wb : ∀ (fuel iS sz : Nat) (r : HierMode) (ets : List EntityType) (built : List (EntityUID × List EntityUID))
     (avail : List String) (b : Nat), Tot (actionsBudgetGen fuel iS sz r ets built avail b)
   | 0, _, _, _, _, _, _, _ => by rw [actionsBudgetGen, (worker% gen SchemaGen.WfActionsGoB [5] eq_def)]; exact tot_outOfFuel
   | f + 1, iS, sz, r, ets, built, avail, b => by
     rw [actionsBudgetGen, (worker% gen SchemaGen.WfActionsGoB [5] eq_def)]
-    rcases sz with _ | s <;> tot_search [tot_fact% tot_gen_eqAct, tot_fact% (tot_wb f), tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% tot_actAnc]
+    rcases sz with _ | s <;> tot_search [tot_fact% tot_gen_eqAct, tot_fact% (tot_wb f), tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% (tot_run_selRem (α := String)), tot_fact% tot_run_eq, tot_fact% tot_actAnc]
 
 theorem sok_wb (f iS sz : Nat) (r : HierMode) (ets : List EntityType) (built : List (EntityUID × List EntityUID))
     (avail : List String) (b : Nat) : sok (actionsBudgetGen (f + 1) iS sz r ets built avail b) = 1 := by
   rw [actionsBudgetGen, (worker% gen SchemaGen.WfActionsGoB [5] eq_def)]
-  rcases sz with _ | s <;> sok_search [tot_fact% tot_gen_eqAct, tot_fact% tot_wb, tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% tot_actAnc]
+  rcases sz with _ | s <;> sok_search [tot_fact% tot_gen_eqAct, tot_fact% tot_wb, tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% (tot_run_selRem (α := String)), tot_fact% tot_run_eq, tot_fact% tot_actAnc]
 
 theorem tot_wa : ∀ (fuel iS sz : Nat) (r : HierMode) (ets : List EntityType) (built : List (EntityUID × List EntityUID))
     (avail : List String) (b : Nat), Tot (actionsGen fuel iS sz r ets built avail b)
   | 0, _, _, _, _, _, _, _ => by rw [actionsGen, (worker% gen SchemaGen.WfActionsGoR [5, 6] eq_def)]; exact tot_outOfFuel
   | f + 1, iS, sz, r, ets, built, avail, b => by
     rw [actionsGen, (worker% gen SchemaGen.WfActionsGoR [5, 6] eq_def)]
-    rcases sz with _ | s <;> tot_search [tot_fact% tot_gen_eqAct, tot_fact% (tot_wa f), tot_fact% tot_wb, tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% tot_actAnc, tot_fact% tot_cb]
+    rcases sz with _ | s <;> tot_search [tot_fact% tot_gen_eqAct, tot_fact% (tot_wa f), tot_fact% tot_wb, tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% (tot_run_selRem (α := String)), tot_fact% tot_run_eq, tot_fact% tot_actAnc, tot_fact% tot_cb]
 
 
 /-! ## The whole generator -/
@@ -449,12 +528,12 @@ theorem sok_wa_top (f iS sz : Nat) (r : HierMode) (ets : List EntityType) (avail
   -- every try loses no mass
   case htot | htot =>
     simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq]
-    all_goals ((repeat' apply And.intro) <;> tot_walk [tot_fact% tot_gen_eqAct, tot_fact% tot_wa, tot_fact% tot_wb, tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% tot_actAnc, tot_fact% tot_cb])
+    all_goals ((repeat' apply And.intro) <;> tot_walk [tot_fact% tot_gen_eqAct, tot_fact% tot_wa, tot_fact% tot_wb, tot_fact% tot_wpt, tot_fact% tot_attrs, tot_fact% tot_rw, tot_fact% tot_selRem, tot_fact% (tot_run_selRem (α := String)), tot_fact% tot_run_eq, tot_fact% tot_actAnc, tot_fact% tot_cb])
   -- the request's action, placed first from the full pool, surely
   case h | h =>
     refine ⟨_, List.mem_cons_self, by norm_num, ?_⟩
-    refine sok_bind_one (sok_gen_eqAct _ _) fun _ => ?_
-    refine sok_bind_one (sok_gen_eqAct _ _) fun _ => ?_
+    refine sok_bind_one (sok_run_eq _) fun _ => ?_
+    refine sok_bind_one (sok_run_eq _) fun _ => ?_
     refine sok_bind_one (sok_gen_attrs _ _ _ _) fun _ => ?_
     refine sok_bind_one_of_support (Variety.cb_sok iS (iS + 1) iS ets b hets hb (by omega)) fun x hp => ?_
     obtain ⟨p, ps⟩ := x
@@ -463,7 +542,7 @@ theorem sok_wa_top (f iS sz : Nat) (r : HierMode) (ets : List EntityType) (avail
     have hlen := hcb.boundedTypes.length_le
     have hpos : 0 < ps.length := List.length_pos_iff.mpr hcb.definedEntityType.ne_nil
     refine sok_bind_one (Variety.cb_sok iS (iS + 1) iS ets _ hets (Nat.div_pos hlen hpos) (by omega)) fun _ => ?_
-    refine sok_bind_one (sok_selRem iS iS iS String avail havail) fun _ => ?_
+    refine sok_bind_one (sok_run_selRem avail havail) fun _ => ?_
     refine sok_bind_one (sok_actAnc_nil _ _ _ _) fun _ => ?_
     exact sok_bind_one (sok_wb _ _ _ _ _ _ _ _) fun _ => sok_pure _
 

@@ -164,17 +164,16 @@ theorem CapTagMem.depth_le {x e c} (h : CapTagMem x e c) :
   | here => simp only [capsDepth, keyDepth]; omega
   | there _ _ _ _ ih => simp only [capsDepth]; omega
 
-theorem capTagMem_depth (fuel iS sz : Nat) (c : Capabilities) :
-    succObs.spec ((worker% gen CapTagMem [0, 1]) fuel iS sz c)
+theorem capTagMem_depth (c : Capabilities) :
+    succObs.spec (@Specimen.TotalFor.run _ (fun v : Expr × Expr => CapTagMem v.1 v.2 c) _ SGen
+        (@instMonadOfGen SGen _) _ _)
       (fun v => exprDepth v.1 ≤ capsDepth c ∧ exprDepth v.2 ≤ capsDepth c) :=
-  succ_mono ((worker% gen CapTagMem [0, 1] sound) fuel iS sz c)
-    fun _ h => CapTagMem.depth_le h
+  fun _ h => CapTagMem.depth_le (produces_run_iff (P := fun v : Expr × Expr => CapTagMem v.1 v.2 c) |>.mp h)
 
-theorem capMerge_depth (fuel iS sz : Nat) (a b : Capabilities) :
-    succObs.spec ((worker% gen CapMerge [2]) fuel iS sz a b)
+theorem capMerge_depth (a b : Capabilities) :
+    succObs.spec (@Specimen.TotalFor.run _ (fun v => CapMerge a b v) _ SGen (@instMonadOfGen SGen _) _ _)
       (fun v => capsDepth v ≤ max (capsDepth a) (capsDepth b)) :=
-  succ_mono ((worker% gen CapMerge [2] sound) fuel iS sz a b)
-    fun _ h => CapMerge.capsDepth_le h
+  fun _ h => CapMerge.capsDepth_le (produces_run_iff (P := fun v => CapMerge a b v) |>.mp h)
 
 theorem extHasAttrChain_depth (fuel iS sz : Nat) (env ty x a as c b) :
     succObs.spec ((worker% gen ExtHasAttrChain [7]) fuel iS sz env ty x a as c b)

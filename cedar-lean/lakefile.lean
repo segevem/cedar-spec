@@ -23,7 +23,7 @@ require "leanprover" / "doc-gen4" @ git "v4.35.0"
 require "leanprover-community" / "batteries" @ git "v4.35.0"
 
 -- Specimen derives the relational spec's generators (`CedarGen`), against Basalt
-require specimen from git "https://github.com/segevem/specimen" @ "f907de706d4e1dbbcb91b98c01620f9f0c7a535d"
+require specimen from git "https://github.com/segevem/specimen" @ "7f30b596bca27273de611f3e776cb946b0ee34ea"
 
 package Cedar
 

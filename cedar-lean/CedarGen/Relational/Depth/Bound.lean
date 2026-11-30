@@ -68,6 +68,85 @@ theorem D_facts (iS n : Nat) :
 
 theorem D_zero (iS : Nat) : D iS 0 = 0 := by simp [D]
 
+theorem D_mono (iS : Nat) {x y : Nat} (h : x ≤ y) : D iS x ≤ D iS y := Nat.mul_le_mul_right _ h
+
+/-- A part of a size split is at most the whole. -/
+theorem sizeAt_le_sum : ∀ (s : List Nat) (k : Nat), Specimen.SizeSplit.sizeAt s k ≤ s.sum
+  | [], _ => by simp [Specimen.SizeSplit.sizeAt]
+  | _ :: _, 0 => by simp [Specimen.SizeSplit.sizeAt]
+  | a :: s, k + 1 => by
+    have := sizeAt_le_sum s k
+    simp only [Specimen.SizeSplit.sizeAt, List.getD_cons_succ, List.sum_cons] at *
+    omega
+
+/-- The budgets at a split's first `k` parts add up to at most the budget at its total. -/
+theorem D_split (iS : Nat) (s : List Nat) (k n : Nat) (h : s.sum ≤ n) :
+    ((List.range k).map fun i => D iS (Specimen.SizeSplit.sizeAt s i)).sum ≤ D iS n := by
+  have hs := Specimen.Correctness.sizeAt_range_sum_le s k
+  show ((List.range k).map fun i => Specimen.SizeSplit.sizeAt s i * (iS + 2)).sum ≤ n * (iS + 2)
+  rw [List.sum_map_mul_right]
+  exact Nat.mul_le_mul_right _ (Nat.le_trans hs h)
+
+open Lean Meta Elab Tactic in
+/-- For each budget at a part of a size split, `D iS (sizeAt s k)`, the fact that it is at most the
+budget at `n`, the split's total (`s.sum ≤ n` in context). -/
+elab "split_facts " i:term:max n:term:max : tactic => withMainContext do
+  let mut atoms : Array Lean.Expr := #[]
+  let mut es : Array Lean.Expr := #[← instantiateMVars (← getMainTarget)]
+  for d in ← getLCtx do
+    unless d.isImplementationDetail do es := es.push (← instantiateMVars d.type)
+  for e in es do
+    let found ← (e.forEach fun t => do
+      if t.isAppOfArity ``D 2 && (t.getArg! 1).isAppOfArity ``Specimen.SizeSplit.sizeAt 2 then
+        modify (·.push t) : StateT (Array Lean.Expr) MetaM Unit).run #[]
+    for t in found.2 do
+      unless atoms.contains t || t.hasLooseBVars do atoms := atoms.push t
+  for t in atoms do
+    let ts ← Term.exprToSyntax t
+    let pf ← `(D_mono _ (Nat.le_trans (sizeAt_le_sum _ _) (by omega)))
+    evalTactic (← `(tactic| try have : $ts ≤ D $i $n := $pf))
+  -- (and, per split, its parts' budgets together: the parts share the total)
+  let mut splits : Array (Lean.Expr × Nat) := #[]
+  for t in atoms do
+    let sa := t.getArg! 1
+    let some k := (sa.getArg! 1).nat? | continue
+    let sp := sa.getArg! 0
+    match splits.findIdx? (·.1 == sp) with
+    | some j => splits := splits.modify j fun (e, m) => (e, max m k)
+    | none => splits := splits.push (sp, k)
+  for (sp, m) in splits do
+    let ss ← Term.exprToSyntax sp
+    let kk := Syntax.mkNumLit (toString (m + 1))
+    let rng := (List.range (m + 1)).map fun i => Syntax.mkNumLit (toString i)
+    let rngT ← `([$(rng.toArray),*])
+    let simpT ← `(tactic| simp only [show List.range $kk = $rngT from rfl, List.map_cons, List.map_nil,
+        List.sum_cons, List.sum_nil, Nat.add_zero] at this)
+    evalTactic (← `(tactic| try (have := D_split $i $ss $kk $n (by omega); $simpT:tactic)))
+
+open Lean Meta Elab Tactic in
+/-- What a premise a total program produced (`TotalFor.run`, its outputs then known only by the premise)
+gives of their depths: `CapTagMem.depth_le`, `CapMerge.capsDepth_le`, at each such hypothesis. -/
+elab "rel_depth_facts" : tactic => withMainContext do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    let lem? := if ty.isAppOfArity ``CapTagMem 3 then some ``CapTagMem.depth_le
+      else if ty.isAppOfArity ``CapMerge 3 then some ``CapMerge.capsDepth_le else none
+    if let some lem := lem? then
+      evalTactic (← `(tactic| have := $(mkIdent lem) $(mkIdent d.userName)))
+
+open Lean Meta Elab Tactic in
+/-- What a premise a total program produced (`TotalFor.run`, its outputs then known only by the premise)
+gives of their depths: `CapTagMem.depth_le`, `CapMerge.capsDepth_le`, at each such hypothesis. -/
+elab "rel_depth_facts" : tactic => withMainContext do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    let lem? := if ty.isAppOfArity ``CapTagMem 3 then some ``CapTagMem.depth_le
+      else if ty.isAppOfArity ``CapMerge 3 then some ``CapMerge.capsDepth_le else none
+    if let some lem := lem? then
+      evalTactic (← `(tactic| have := $(mkIdent lem) $(mkIdent d.userName)))
+
 def HasTypeBound (fuel : Nat) : Prop :=
   ∀ iS sz decl syn c env ty, succObs.spec (hasTypeGen fuel iS sz decl syn c env ty) (fun v => exprDepth v.1 ≤ D iS sz + capsDepth c)
 
@@ -128,6 +207,8 @@ macro "depth_leaf" i:term:max n:term:max : tactic => `(tactic| (
     List.length_nil, nat_div_eq_div] at *
   have := D_facts $i $n
   have := D_zero $i
+  split_facts $i $n
+  rel_depth_facts
   first
   | omega
   | (simp_all only [listDepth, recDepth, exprDepth, capsDepth, keyDepth]; omega)

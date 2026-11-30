@@ -212,7 +212,7 @@ theorem wa_varied (iS : Nat) (hiS : 1 ≤ iS) (r : HierMode) (ets : List EntityT
     case right =>
       refine meanLeW_bind_const fun _ => meanLeW_bind_const fun ps => meanLeW_bind_const fun _ =>
         meanLeW_bind_const fun rs => meanLeW_bind_support fun ⟨eid, av'⟩ hz => meanLeW_bind_const fun _ => ?_
-      have hsel := (worker% gen Schema.SelectRemove [2, 3] sound) (iS + 1) iS iS String avail (eid, av') hz
+      have hsel := (produces_run_iff (P := fun p : String × List String => SelectRemove avail p.1 p.2)).mp hz
       obtain ⟨heid, hav'⟩ := (selectRemove_facts hsel).2.2 hav
       by_cases h0 : ps.length * rs.length = 0
       · refine meanLeW_tail (q := 1) (wa_varied iS hiS r ets hd hn f s _ av' _ hav' (by rw [h0]; omega))
