@@ -1,0 +1,56 @@
+name: Measure CedarGen build
+
+on:
+  push:
+    branches: [ci-measure-cedargen]
+  pull_request:
+    branches: [ci-measure-base]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Build CedarGen on ubuntu-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout cedar-spec
+        uses: actions/checkout@v4
+      - name: Runner resources
+        run: nproc; free -m; df -h /
+      - name: Install Lean
+        shell: bash
+        run: |
+              wget https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+              bash elan-init.sh -y
+      - name: Start memory sampler
+        shell: bash
+        run: |
+              nohup bash -c 'while true; do echo "$(date +%T) $(free -m | awk "NR==2{print \$3}") $(df -m / | awk "NR==2{print \$3}")"; sleep 10; done' > /tmp/mem.log 2>&1 &
+      - name: Mathlib cache
+        working-directory: ./cedar-lean
+        shell: bash
+        run: source ~/.profile && /usr/bin/time -v lake exe cache get 2>&1 | tail -25
+      - name: Build Cedar
+        working-directory: ./cedar-lean
+        shell: bash
+        run: source ~/.profile && /usr/bin/time -v lake build Cedar 2>&1 | tail -25
+      - name: Build CedarGen and CedarGenProof
+        working-directory: ./cedar-lean
+        shell: bash
+        run: source ~/.profile && /usr/bin/time -v lake build CedarGen CedarGenProof 2>&1 | tail -40
+      - name: Build Sound, Depth and Claims
+        working-directory: ./cedar-lean
+        shell: bash
+        run: |
+              source ~/.profile
+              /usr/bin/time -v lake build $(find CedarGen/Relational/Sound CedarGen/Relational/Depth -name '*.lean' | sed 's|\.lean$||; s|/|.|g') CedarGen.Relational.Claims 2>&1 | tail -25
+      - name: Resource summary
+        if: always()
+        shell: bash
+        run: |
+              echo "peak used memory (MB): $(awk '{print $2}' /tmp/mem.log | sort -n | tail -1)"
+              echo "peak used disk (MB): $(awk '{print $3}' /tmp/mem.log | sort -n | tail -1)"
+              free -m; df -h /; du -sh cedar-lean/.lake || true
+              tail -5 /tmp/mem.log
