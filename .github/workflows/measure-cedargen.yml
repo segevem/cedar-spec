@@ -3,6 +3,8 @@ name: Measure CedarGen build
 on:
   push:
     branches: [ci-measure-cedargen]
+  pull_request:
+    branches: [ci-measure-base]
 
 permissions:
   contents: read
