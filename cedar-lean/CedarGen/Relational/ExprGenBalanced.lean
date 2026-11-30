@@ -15,6 +15,7 @@
 -/
 
 import CedarGen.Relational.ExprGenWeights
+import CedarGen.Relational.InstanceTotal
 
 /-! # Generator for well-typed expressions, balanced
 

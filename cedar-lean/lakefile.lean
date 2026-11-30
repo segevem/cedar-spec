@@ -23,7 +23,7 @@ require "leanprover" / "doc-gen4" @ git "v4.35.0"
 require "leanprover-community" / "batteries" @ git "v4.35.0"
 
 -- Specimen derives the relational spec's generators (`CedarGen`), against Basalt
-require specimen from git "https://github.com/strata-org/specimen" @ "163729a3fbaebb673bea391a542a1801610bf39c"
+require specimen from git "https://github.com/segevem/specimen" @ "f907de706d4e1dbbcb91b98c01620f9f0c7a535d"
 
 package Cedar
 
@@ -197,7 +197,7 @@ def nativeLibs : Array String := run_io do
 -- The Basalt emission flag has to be set for the whole library (Specimen's
 -- Docs/Specimen-Basalt-port.md, section 7.1); `weak.` because not every module imports Specimen.
 lean_lib CedarGen where
-  leanOptions := #[⟨`weak.specimen.emitBasalt, true⟩]
+  leanOptions := #[⟨`weak.specimen.emitBasalt, true⟩, ⟨`weak.specimen.matchTrees, true⟩]
   moreLeanArgs := nativeLibs
 
 

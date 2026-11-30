@@ -160,6 +160,13 @@ instance : DecOptRefuteCompleteAll (ScopeDeadIn env ps acs rs) :=
     cases hb : scopeLiveIn env ps acs rs
     · exact absurd (.mk _ _ _ _ hb) h
     · rfl)⟩
+
+-- Total, as their checks say (`specimen.emitTotal`): each answers alike at every size.
+instance : Decidable (BoolIn env x) := Specimen.Correctness.decidableOfDecOptAll _
+instance : Decidable (LiveIn k env x) := Specimen.Correctness.decidableOfDecOptAll _
+instance : Decidable (DeadIn k env x) := Specimen.Correctness.decidableOfDecOptAll _
+instance : Decidable (ScopeLiveIn env ps acs rs) := Specimen.Correctness.decidableOfDecOptAll _
+instance : Decidable (ScopeDeadIn env ps acs rs) := Specimen.Correctness.decidableOfDecOptAll _
 end GuideLaws
 
 /-! ## Environments -/

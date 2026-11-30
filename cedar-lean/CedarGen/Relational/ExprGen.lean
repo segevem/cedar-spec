@@ -18,6 +18,7 @@ import CedarGen.Relational.ExprGenWeights
 import Specimen.Correctness.Workers
 import Specimen.Correctness.CompleteOf
 import CedarGen.Relational.InstanceComplete
+import CedarGen.Relational.InstanceTotal
 
 /-! # Generators for well-typed expressions
 
@@ -42,8 +43,8 @@ set_option maxErrors 100000
 set_option specimen.prefixSearch true
 
 namespace RequestVars
-set_option specimen.sizeSplit false in
-set_option specimen.deriveFloors false in
+set_option specimen.sizeSplit true in
+set_option specimen.deriveFloors true in
 set_option specimen.emitSound true in
 set_option specimen.emitComplete true in
 set_option specimen.deferComplete true in
