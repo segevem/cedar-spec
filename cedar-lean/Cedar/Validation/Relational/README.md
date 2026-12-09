@@ -9,6 +9,7 @@ exactly when its function succeeds. Nothing outside these two folders changes, a
 | `HasType .unchecked .any` (`⊢ˡ`) | `Typing.lean` | `typeOf` | `hasType_iff_typeOf_ok` | `TypingSoundness`, `TypingCompleteness`, `CapsCongr` |
 | `HasType .declared .parsed` (`⊢ˢ`) | `Typing.lean` | `typeOf` plus the parser's and `validate`'s syntactic checks | `hasType_strict_iff_typeOf_ok` | `Flags`, `TypingCompleteness` |
 | `ValidPolicy` | `Policy.lean` | `validate` | `validate_iff` | `Policy` |
+| `ValidPolicyAtLevel` | `Level.lean` | `validateWithLevel` | `validateWithLevel_iff` | `Level` |
 | `ValidRequest` | `Request.lean` | `validateRequest` | `validateRequest_iff` | `Request` |
 | `ValidEntities` | `Entities.lean` | `validateEntities` | `validateEntities_iff` | `Entities` |
 | `TypeEnvWF` | `WellFormed.lean` | `TypeEnv.validateWellFormed` | `typeEnvWF_iff_validateWellFormed` | `EnvironmentValidation` |

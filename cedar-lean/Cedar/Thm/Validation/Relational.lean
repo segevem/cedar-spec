@@ -21,6 +21,7 @@ public import Cedar.Thm.Validation.Relational.Entities
 public import Cedar.Thm.Validation.Relational.EnvironmentValidation
 public import Cedar.Thm.Validation.Relational.Flags
 public import Cedar.Thm.Validation.Relational.Lemmas
+public import Cedar.Thm.Validation.Relational.Level
 public import Cedar.Thm.Validation.Relational.Policy
 public import Cedar.Thm.Validation.Relational.Request
 public import Cedar.Thm.Validation.Relational.TypingCompleteness
