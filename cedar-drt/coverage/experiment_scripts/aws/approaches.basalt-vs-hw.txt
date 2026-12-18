@@ -1,0 +1,5 @@
+# Validation DRT: the Basalt-backed Specimen generator (GenTypeEnvB schema + ValidGuidedPolicy over
+# every request environment) vs the handwritten Rust generator under cargo-fuzz (guided).
+# TARGET=validation-drt. Format: name generator strategy lean_size [fuzz_target]
+basalt-multienv   lean-schema-typeof   basalt-multienv   8
+hw-type-directed  type-directed        -                 20   validation-drt-type-directed

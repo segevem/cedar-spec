@@ -16,6 +16,7 @@ cedar-policy = { version = "4.4.0", features = [
     "permissive-validate",
     "entity-manifest",
     "tpe",
+    "protobufs",
 ] }
 cedar-policy-core = { version = "4.4.0", features = [
     "arbitrary",
@@ -47,6 +48,8 @@ libc = "0.2.177"
 
 [features]
 input-generation = []
+# Targets on inputs from the derived generators; needs `cedar-lean-ffi/build_lean_lib_gen.sh`.
+specimen-gen = ["cedar-lean-ffi/specimen-gen"]
 
 [patch.crates-io]
 cedar-policy = { path = "../../cedar/cedar-policy" }
@@ -124,6 +127,91 @@ test = false
 doc = false
 
 [[bin]]
+name = "validation-drt-specimen"
+path = "fuzz_targets/validation-drt-specimen.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "validation-drt-specimen-guided"
+path = "fuzz_targets/validation-drt-specimen-guided.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "symcc-term-drt-never-errors-specimen"
+path = "fuzz_targets/symcc-term-drt-never-errors-specimen.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "symcc-term-drt-never-errors-specimen-guided"
+path = "fuzz_targets/symcc-term-drt-never-errors-specimen-guided.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "symcc-term-drt-never-errors-specimen-guided-normalized"
+path = "fuzz_targets/symcc-term-drt-never-errors-specimen-guided-normalized.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "symcc-term-drt-never-errors-specimen-guided-normalized-extend"
+path = "fuzz_targets/symcc-term-drt-never-errors-specimen-guided-normalized-extend.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+
+[[bin]]
+name = "validation-drt-specimen-rewind"
+path = "fuzz_targets/validation-drt-specimen-rewind.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "validation-drt-specimen-extend"
+path = "fuzz_targets/validation-drt-specimen-extend.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "validation-drt-specimen-normalized"
+path = "fuzz_targets/validation-drt-specimen-normalized.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "symcc-term-drt-never-errors-specimen-hybrid-normalized"
+path = "fuzz_targets/symcc-term-drt-never-errors-specimen-hybrid-normalized.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "validation-drt-specimen-hybrid-normalized"
+path = "fuzz_targets/validation-drt-specimen-hybrid-normalized.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
+name = "validation-drt-specimen-normalized-extend"
+path = "fuzz_targets/validation-drt-specimen-normalized-extend.rs"
+test = false
+doc = false
+required-features = ["specimen-gen"]
+
+[[bin]]
 name = "validation-drt"
 path = "fuzz_targets/validation-drt.rs"
 test = false
@@ -132,6 +220,12 @@ doc = false
 [[bin]]
 name = "validation-drt-type-directed"
 path = "fuzz_targets/validation-drt-type-directed.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "validation-welltyped-drt"
+path = "fuzz_targets/validation-welltyped-drt.rs"
 test = false
 doc = false
 
@@ -572,6 +666,13 @@ name = "symcc-term-drt-never-errors"
 path = "fuzz_targets/symcc-term-drt-never-errors.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "symcc-welltyped-term-drt-never-errors"
+path = "fuzz_targets/symcc-welltyped-term-drt-never-errors.rs"
+test = false
+doc = false
+
 
 [[bin]]
 name = "symcc-smt-script-drt"

@@ -1,0 +1,15 @@
+[package]
+name = "livecount"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+# Paths are relative to this directory inside the cedar-spec checkout (cedar-drt/coverage/runbook/scripts/analysis/livecount):
+# `cedar` is the Cedar checkout the cedar-spec worktree uses.
+[dependencies]
+cedar-policy = { path = "../../../../../../cedar/cedar-policy", features = ["protobufs"] }
+cedar-policy-core = { path = "../../../../../../cedar/cedar-policy-core" }
+rayon = "1"
+serde_json = "1.0"
+
+[workspace]

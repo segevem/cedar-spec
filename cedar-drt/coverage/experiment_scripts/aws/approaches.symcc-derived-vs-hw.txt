@@ -1,0 +1,33 @@
+# SymCC never-errors term-DRT: the generators derived by Specimen/Basalt against the handwritten
+# generator: the derived ones unguided, under libFuzzer, and random-then-libFuzzer; the handwritten
+# one unguided, under libFuzzer, and well-typed under libFuzzer. Six arms. TARGET=symcc-term-never-errors. The coverage of every arm is
+# the symbolic compiler's (cedar-policy-symcc), from replaying the corpus its collect run streamed.
+#
+# What counts as a valid input is the same for every arm: an input (a schema and ONE policy) for
+# which at least one (policy, request environment) pair compiled for SymCC. Every arm reports its
+# attempts, its valid inputs and its compiled (policy, env) pairs.
+#
+#   derived-unguided          the derived generators, seeded, one process (cedar-experiment fused path;
+#                             strategy "derived", lean_size = the generators' size)
+#   derived-guided-normalized the derived generators with their draws read from libFuzzer's bytes, and
+#                             libFuzzer's mutations applied to the input's canonical form
+#   derived-hybrid-normalized the same target, but its first HYBRID_K1 attempts (default 20000; set it
+#                             for the whole run) are random byte strings through the same generators; their
+#                             canonical forms are libFuzzer's seed corpus, and libFuzzer goes on from there.
+#                             One attempt count over both phases; the loading of the seeds is not counted.
+#   hw-guided                 the handwritten generator under libFuzzer (plain, unsteered)
+#   hw-unguided               the SAME handwritten generator as hw-guided (`SinglePolicyFuzzTargetInput<32>`),
+#                             fed random bytes from a seed instead of libFuzzer's bytes: its unguided twin
+#                             ("plain"), in one process. Delete the line if it is not wanted.
+#   hw-welltyped              the handwritten generator under libFuzzer with Corpus::Reject on inputs the
+#                             Rust strict validator rejects
+#
+# The fuzz targets need cargo fuzz's `--features specimen-gen` (user_data_body.sh builds them so).
+#
+# Format:  name  generator  strategy  lean_size  [fuzz_target]
+derived-unguided            lean-schema-typeof   derived        8
+derived-guided-normalized   lean-schema-typeof   derived        8    symcc-term-drt-never-errors-specimen-guided-normalized
+derived-hybrid-normalized   lean-schema-typeof   derived        8    symcc-term-drt-never-errors-specimen-hybrid-normalized
+hw-guided                   type-directed        -              20   symcc-term-drt-never-errors
+hw-unguided                 symcc-arbitrary      -              20
+hw-welltyped                type-directed        -              20   symcc-welltyped-term-drt-never-errors

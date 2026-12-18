@@ -1,0 +1,27 @@
+[package]
+name = "symcc-triage"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[[bin]]
+name = "triage"
+path = "src/main.rs"
+
+# Paths relative to cedar-drt/coverage/runbook/scripts/analysis/symcc_triage inside the cedar-spec checkout.
+[dependencies]
+cedar-policy = { version = "4.4.0", features = ["permissive-validate", "protobufs"] }
+cedar-policy-core = { version = "4.4.0" }
+cedar-lean-ffi = { path = "../../../../../../cedar-lean-ffi", features = ["specimen-gen"] }
+cedar-drt-inner = { path = "../../../../../fuzz", features = ["specimen-gen"] }
+cedar-policy-symcc = { path = "../../../../../../cedar/cedar-policy-symcc" }
+tokio = { version = "1", features = ["full"] }
+prost = "0.14"
+
+[patch.crates-io]
+cedar-policy = { path = "../../../../../../cedar/cedar-policy" }
+cedar-policy-core = { path = "../../../../../../cedar/cedar-policy-core" }
+cedar-policy-formatter = { path = "../../../../../../cedar/cedar-policy-formatter" }
+cedar-policy-symcc = { path = "../../../../../../cedar/cedar-policy-symcc" }
+
+[workspace]

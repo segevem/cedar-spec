@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use cedar_drt::logger::initialize_log;
 use cedar_lean_ffi::{CedarLeanFfi, FfiError, LeanSchema};
 use cedar_policy::{Authorizer, Policy, PolicySet, RequestEnv, Schema};
 use cedar_policy_core::ast::PolicyID;
@@ -28,10 +29,12 @@ use cedar_policy_generators::{
 use cedar_policy_symcc::{
     CedarSymCompiler, CompiledPolicy, CompiledPolicySet, CompiledSchema, Env, WellFormedAsserts,
     err::{EncodeError, Error},
+    never_errors_asserts,
     solver::{self, DecisionWithModel, LocalSolver, SolverError, WriterSolver},
     term::Term,
 };
 use itertools::Itertools;
+use libfuzzer_sys::Corpus;
 use libfuzzer_sys::arbitrary::{self, Arbitrary, MaxRecursionReached, Unstructured};
 use log::{debug, warn};
 use std::{
@@ -150,6 +153,254 @@ pub fn assert_that_asserts_match(
     }
 }
 
+/// Like [`assert_that_asserts_match`], but returns the difference as `Err` instead of panicking,
+/// so that the coverage experiment (which is built to abort on a panic) can record a mismatch as
+/// a violation and carry on. `Ok(())` when the Rust and Lean assert sets are equal.
+pub fn asserts_match_result(
+    rust_asserts: WellFormedAsserts<'_>,
+    lean_asserts: impl IntoIterator<Item = Term>,
+) -> Result<(), String> {
+    let lean_asserts = lean_asserts.into_iter().collect::<BTreeSet<_>>();
+    let rust_asserts = BTreeSet::from_iter(rust_asserts.asserts().as_ref().iter().cloned());
+    if lean_asserts == rust_asserts {
+        return Ok(());
+    }
+    let pretty_lean = lean_asserts.iter().join("\n");
+    let pretty_rust = rust_asserts.iter().join("\n");
+    Err(format!(
+        "symcc assert-set mismatch (Lean and Rust term structures differ)\n\
+         Lean terms:\n{pretty_lean}\n\nRust terms:\n{pretty_rust}"
+    ))
+}
+
+/// How one input fared in the never-errors comparison.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeverErrorsOutcome {
+    /// (policy, request environment) pairs tried.
+    pub pairs: u64,
+    /// Pairs that compiled, and so were compared.
+    pub compiled: u64,
+    /// The disagreements and Lean errors found, one message each (at most `MAX_VIOLATIONS`: the
+    /// comparison of the input stops there). Empty when Rust and Lean agree.
+    pub violations: Vec<String>,
+}
+
+/// How many disagreements one input's comparison collects before it stops (their messages are
+/// large).
+const MAX_VIOLATIONS: usize = 8;
+
+impl NeverErrorsOutcome {
+    /// Whether at least one pair compiled. This is what makes an input count as valid in the
+    /// SymCC experiment, for every arm.
+    pub fn compiled_any(&self) -> bool {
+        self.compiled > 0
+    }
+}
+
+/// The never-errors comparison for every policy of `policyset`, under every request environment of
+/// `schema`: the Rust and Lean asserts must be equal. The order (environment outside, policy
+/// inside) is the one the experiment's `SymccTermDrt` replay uses, so that a logged input replays
+/// the same way.
+pub fn run_never_errors_drt(
+    ffi: &CedarLeanFfi,
+    schema: &Schema,
+    lean_schema: &LeanSchema,
+    compiled_schema: &CompiledSchema,
+    policyset: &PolicySet,
+) -> NeverErrorsOutcome {
+    let mut out = NeverErrorsOutcome::default();
+    'envs: for req_env in schema.request_envs() {
+        for policy in policyset.policies() {
+            out.pairs += 1;
+            let Ok(cp) = CompiledPolicy::compile(policy, &req_env, compiled_schema) else {
+                continue;
+            };
+            out.compiled += 1;
+            let rust_asserts = never_errors_asserts(&cp);
+            // Lean must succeed on the post-typecheck policy that `CompiledPolicy::compile`
+            // accepted; if it does not, or if the asserts differ, that is a finding. It is
+            // collected, not panicked on: a panic ends the whole libFuzzer process.
+            let lean_asserts = match ffi.asserts_of_check_never_errors(policy, lean_schema.clone(), &req_env) {
+                Ok(Ok(a)) => a,
+                Ok(Err(e)) => {
+                    out.violations.push(format!("[{req_env:?}] lean never_errors encode err: {e}"));
+                    continue;
+                }
+                Err(e) => {
+                    out.violations.push(format!("[{req_env:?}] lean never_errors compile failed: {e}"));
+                    continue;
+                }
+            };
+            if let Err(diff) = asserts_match_result(rust_asserts, lean_asserts) {
+                out.violations.push(format!("[{req_env:?}] {diff}"));
+            }
+            if out.violations.len() >= MAX_VIOLATIONS {
+                break 'envs;
+            }
+        }
+    }
+    out
+}
+
+/// Record the outcome of one input in the guided log: the pairs, the attempt, and, if at least one
+/// pair compiled and Rust and Lean agreed, the replayable input. A disagreement is recorded as a
+/// finding (`validation_drt::record_violation`) and the input is NOT logged: the corpus, and its
+/// coverage replay, hold only agreeing inputs.
+fn log_outcome(schema: &Schema, policyset: &PolicySet, outcome: NeverErrorsOutcome) {
+    crate::guided_log::note_pairs(outcome.pairs, outcome.compiled);
+    if !outcome.violations.is_empty() {
+        crate::validation_drt::record_violation(schema, policyset, &outcome.violations.join("\n----\n"));
+        crate::guided_log::note_attempt();
+        return;
+    }
+    // The valid count must be raised before the snapshot that note_attempt may take.
+    if outcome.compiled_any() {
+        crate::guided_log::log_input(&crate::validation_drt::encode_replayable(schema, policyset));
+    }
+    crate::guided_log::note_attempt();
+}
+
+/// Load `schema` into Lean. A schema that Rust accepted and Lean does not is a finding: recorded
+/// (with an empty policy set), not panicked on.
+fn load_lean_schema_or_record(ffi: &CedarLeanFfi, schema: &Schema) -> Option<LeanSchema> {
+    match ffi.load_lean_schema_object(schema) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            crate::validation_drt::record_violation(
+                schema,
+                &PolicySet::new(),
+                &format!("lean failed to load a schema rust accepted: {e:?}"),
+            );
+            None
+        }
+    }
+}
+
+/// The guided `symcc-term-drt-never-errors` target body (the plain baseline arm). It counts an
+/// attempt per input, runs the comparison, and, with `CEDAR_FUZZ_LOG_DIR` set, logs the input for
+/// the experiment's drain when it compiled, so the replayed corpus holds only inputs that exercise
+/// the symbolic compiler. It never rejects, so libFuzzer explores unsteered.
+pub fn fuzz_never_errors<const MAX_REQUEST_ENVS: MaxRequestEnvs>(
+    input: SinglePolicyFuzzTargetInput<MAX_REQUEST_ENVS>,
+) {
+    initialize_log();
+    let Ok((schema, policyset)) = input.into_inputs_as_pset() else {
+        crate::guided_log::note_attempt();
+        return;
+    };
+    let lean_ffi = CedarLeanFfi::new();
+    let Some(lean_schema) = load_lean_schema_or_record(&lean_ffi, &schema) else {
+        crate::guided_log::note_attempt();
+        return;
+    };
+    let Ok(compiled_schema) = CompiledSchema::new(&schema) else {
+        crate::guided_log::note_attempt();
+        return;
+    };
+    let outcome = run_never_errors_drt(&lean_ffi, &schema, &lean_schema, &compiled_schema, &policyset);
+    log_outcome(&schema, &policyset, outcome);
+}
+
+/// As [`fuzz_never_errors`], but the target rejects (`Corpus::Reject`) every input the Rust strict
+/// validator rejects (`validation_drt::is_well_typed`, the predicate of the validation
+/// experiment), so that libFuzzer keeps and mutates only well-typed, and so compilable, inputs.
+pub fn fuzz_never_errors_welltyped<const MAX_REQUEST_ENVS: MaxRequestEnvs>(
+    input: SinglePolicyFuzzTargetInput<MAX_REQUEST_ENVS>,
+) -> Corpus {
+    initialize_log();
+    let Ok((schema, policyset)) = input.into_inputs_as_pset() else {
+        crate::guided_log::note_attempt();
+        return Corpus::Reject;
+    };
+    if !crate::validation_drt::is_well_typed(&schema, &policyset) {
+        crate::guided_log::note_attempt();
+        return Corpus::Reject;
+    }
+    let lean_ffi = CedarLeanFfi::new();
+    let Some(lean_schema) = load_lean_schema_or_record(&lean_ffi, &schema) else {
+        crate::guided_log::note_attempt();
+        return Corpus::Reject;
+    };
+    let Ok(compiled_schema) = CompiledSchema::new(&schema) else {
+        crate::guided_log::note_attempt();
+        return Corpus::Reject;
+    };
+    let outcome = run_never_errors_drt(&lean_ffi, &schema, &lean_schema, &compiled_schema, &policyset);
+    log_outcome(&schema, &policyset, outcome);
+    Corpus::Keep
+}
+
+/// The never-errors comparison on what the derived generators produced: a schema and some policies
+/// valid for it. Each policy is an input of its own (the schema, and a policy set holding that
+/// policy), the same unit as the handwritten targets use, so it is counted and logged on its own.
+/// `generated` is `None` when the generators found no schema. This is the body of the targets on
+/// the derived generators, which differ only in where the generators' draws come from.
+#[cfg(feature = "specimen-gen")]
+pub fn fuzz_never_errors_generated(generated: Option<cedar_lean_ffi::Generated>) {
+    use crate::validation_drt::count;
+    let Some(generated) = generated else {
+        count("no_schema");
+        crate::guided_log::note_attempt();
+        return;
+    };
+    count("schema");
+    for _ in &generated.undecodable {
+        count("undecodable_policy");
+    }
+    let schema = generated.schema;
+    crate::validation_drt::log_schema(&schema);
+    let lean_ffi = CedarLeanFfi::new();
+    let Some(lean_schema) = load_lean_schema_or_record(&lean_ffi, &schema) else {
+        for _ in &generated.policies {
+            if crate::guided_log::random_phase_spent() {
+                break;
+            }
+            count("policy");
+            crate::guided_log::note_attempt();
+        }
+        return;
+    };
+    let compiled_schema = CompiledSchema::new(&schema).ok();
+    if compiled_schema.is_none() {
+        count("compiled_schema_failed");
+    }
+    for policyset in generated.policies {
+        // The random phase of a hybrid target makes exactly K1 attempts.
+        if crate::guided_log::random_phase_spent() {
+            break;
+        }
+        count("policy");
+        let Some(compiled_schema) = compiled_schema.as_ref() else {
+            crate::guided_log::note_attempt();
+            continue;
+        };
+        let outcome = run_never_errors_drt(&lean_ffi, &schema, &lean_schema, compiled_schema, &policyset);
+        if outcome.compiled_any() {
+            count("policy_compiled");
+        }
+        log_outcome(&schema, &policyset, outcome);
+    }
+}
+
+/// The body of the hybrid SymCC target (`symcc-term-drt-never-errors-specimen-hybrid-normalized`) on
+/// one input: the same as `symcc-term-drt-never-errors-specimen-guided-normalized`'s.
+#[cfg(feature = "specimen-gen")]
+pub fn fuzz_never_errors_specimen_bytes(data: &[u8]) {
+    cedar_drt::logger::initialize_log();
+    crate::validation_drt::count("input");
+    let (size, budget, count) = crate::validation_drt::SPECIMEN_BYTES_PARAMS;
+    let generated = CedarLeanFfi::new()
+        .generate_schema_policies_from_bytes(data, size, budget, count)
+        .expect("the derived generators failed");
+    fuzz_never_errors_generated(generated);
+}
+
+/// The schema, after the measurement hook (`validation_drt::log_schema`) has seen it.
+fn logged(schema: Schema) -> Schema {
+    crate::validation_drt::log_schema(&schema);
+    schema
+}
+
 /// Limit on the number of request envs the schema may define. We also do not
 /// allow the number of _actions_ to exceed that number, even in schemas that
 /// comply with the request env limit (e.g., because most actions have no
@@ -189,7 +440,7 @@ impl<const MAX_REQUEST_ENVS: MaxRequestEnvs> SinglePolicyFuzzTargetInput<MAX_REQ
     /// Get the `cedar_policy::Schema` and `cedar_policy::Policy` that were generated
     pub fn into_inputs(self) -> Result<(Schema, Policy), cedar_policy::SchemaError> {
         Ok((
-            Schema::try_from(self.schema)?,
+            logged(Schema::try_from(self.schema)?),
             self.policy.into_static_policy(),
         ))
     }
@@ -197,7 +448,7 @@ impl<const MAX_REQUEST_ENVS: MaxRequestEnvs> SinglePolicyFuzzTargetInput<MAX_REQ
     /// Get the `cedar_policy::Schema` and singleton `cedar_policy::PolicySet` that were generated
     pub fn into_inputs_as_pset(self) -> Result<(Schema, PolicySet), cedar_policy::SchemaError> {
         Ok((
-            Schema::try_from(self.schema)?,
+            logged(Schema::try_from(self.schema)?),
             self.policy.into_policy_set(),
         ))
     }
@@ -290,7 +541,7 @@ impl<const MAX_REQUEST_ENVS: MaxRequestEnvs> SinglePolicySetFuzzTargetInput<MAX_
     /// Get the `cedar_policy::Schema` and `cedar_policy::PolicySet` that were generated
     pub fn into_inputs(self) -> Result<(Schema, PolicySet), cedar_policy::SchemaError> {
         Ok((
-            Schema::try_from(self.schema)?,
+            logged(Schema::try_from(self.schema)?),
             PolicySet::from_policies(self.pset.into_iter().map(|p| p.into_static_policy()))
                 .expect("creating a policyset from the generated policies should not fail"),
         ))
@@ -335,7 +586,7 @@ impl<const MAX_REQUEST_ENVS: MaxRequestEnvs> TwoPolicyFuzzTargetInput<MAX_REQUES
     /// Get the `cedar_policy::Schema` and both `cedar_policy::Policy`s that were generated
     pub fn into_inputs(self) -> Result<(Schema, Policy, Policy), cedar_policy::SchemaError> {
         Ok((
-            Schema::try_from(self.schema)?,
+            logged(Schema::try_from(self.schema)?),
             self.policy1.into_static_policy(),
             self.policy2.into_static_policy(),
         ))
@@ -353,7 +604,7 @@ impl<const MAX_REQUEST_ENVS: MaxRequestEnvs> TwoPolicyFuzzTargetInput<MAX_REQUES
         pset2
             .add(self.policy2.into_static_policy())
             .expect("creating a singleton policyset should not fail");
-        Ok((Schema::try_from(self.schema)?, pset1, pset2))
+        Ok((logged(Schema::try_from(self.schema)?), pset1, pset2))
     }
 }
 
@@ -400,7 +651,7 @@ impl<const MAX_REQUEST_ENVS: MaxRequestEnvs> TwoPolicySetFuzzTargetInput<MAX_REQ
     /// Get the `cedar_policy::Schema` and both `cedar_policy::PolicySet`s that were generated
     pub fn into_inputs(self) -> Result<(Schema, PolicySet, PolicySet), cedar_policy::SchemaError> {
         Ok((
-            Schema::try_from(self.schema)?,
+            logged(Schema::try_from(self.schema)?),
             PolicySet::from_policies(self.pset1.into_iter().map(|p| p.into_static_policy()))
                 .expect("creating a policyset from the generated policies should not fail"),
             PolicySet::from_policies(self.pset2.into_iter().map(|p| p.into_static_policy()))

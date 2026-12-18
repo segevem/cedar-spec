@@ -150,9 +150,22 @@ pub fn run_val_test(
     policies: &PolicySet,
     mode: ValidationMode,
 ) {
+    run_val_test_reporting(custom_impl, schema, policies, mode);
+}
+
+/// [`run_val_test`], returning whether the Rust validator accepted the policies with no errors at
+/// all (`ValidationResult::validation_passed`). That is what the coverage experiment calls a valid
+/// input for validation, for every arm. Panics if the two validators do not agree.
+pub fn run_val_test_reporting(
+    custom_impl: &impl CedarTestImplementation,
+    schema: Schema,
+    policies: &PolicySet,
+    mode: ValidationMode,
+) -> bool {
     let validator = Validator::new(schema.clone());
     let (rust_res, rust_validation_dur) = time_function(|| validator.validate(policies, mode));
     info!("{}{}", RUST_VALIDATION_MSG, rust_validation_dur.as_nanos());
+    let passed = rust_res.validation_passed();
     let definitional_res = custom_impl.validate(&schema, policies, mode);
     compare_validation_results(
         policies,
@@ -161,6 +174,292 @@ pub fn run_val_test(
         rust_res,
         definitional_res,
     );
+    passed
+}
+
+/// Non-panicking variant of [`compare_validation_results`]: returns `Err(msg)`
+/// on a mismatch instead of `panic!`-ing. Used by long-running experiment
+/// harnesses so a discovered mismatch is captured as data and the run
+/// continues, rather than aborting the process (panic unwinding is unreliable
+/// in the Lean-linked binary — a Lean-object `Drop` during unwind double-faults).
+pub fn compare_validation_results_checked(
+    policies: &PolicySet,
+    schema: &Schema,
+    comparison_mode: ValidationComparisonMode,
+    rust_res: ValidationResult,
+    definitional_res: TestResult<TestValidationResult>,
+) -> Result<(), String> {
+    match definitional_res {
+        TestResult::Failure(err) => {
+            if !err.contains("unknown extension function")
+                && !err.contains("unknown extension type")
+            {
+                return Err(format!(
+                    "Unexpected error\nPolicies:\n{}\nSchema:\n{}\nError: {err}",
+                    policies,
+                    schema_debug_repr(schema)
+                ));
+            }
+            Ok(())
+        }
+        TestResult::Success(definitional_res) => {
+            let rust_passed = rust_res
+                .validation_errors()
+                .all(|e| matches!(e, ValidationError::InvalidActionApplication(_)));
+            if rust_passed {
+                if !definitional_res.validation_passed() {
+                    return Err(format!(
+                        "Mismatch for Policies:\n{}\nSchema:\n{}\ncedar-policy response: {:?}\nTest engine response: {:?}\n",
+                        policies,
+                        schema_debug_repr(schema),
+                        miette::Report::new(rust_res),
+                        definitional_res,
+                    ));
+                }
+                Ok(())
+            } else {
+                match comparison_mode {
+                    ValidationComparisonMode::AgreeOnAll => {
+                        // Known discrepancy: Rust is stricter on linked policies (#945).
+                        if policies.num_of_templates() != 0 {
+                            return Ok(());
+                        }
+                        if definitional_res.validation_passed() {
+                            return Err(format!(
+                                "Mismatch for Policies:\n{}\nSchema:\n{}\ncedar-policy response:\n{:?}\nTest engine response: {:?}\n",
+                                policies,
+                                schema_debug_repr(schema),
+                                miette::Report::new(rust_res),
+                                definitional_res,
+                            ));
+                        }
+                        Ok(())
+                    }
+                    ValidationComparisonMode::AgreeOnValid => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+/// Non-panicking variant of [`run_val_test`]: returns `Err(msg)` on a DRT
+/// mismatch instead of asserting. See [`compare_validation_results_checked`].
+pub fn run_val_test_checked(
+    custom_impl: &impl CedarTestImplementation,
+    schema: Schema,
+    policies: &PolicySet,
+    mode: ValidationMode,
+) -> Result<(), String> {
+    run_val_test_checked_reporting(custom_impl, schema, policies, mode).map(|_| ())
+}
+
+/// [`run_val_test_checked`], returning on success whether the Rust validator accepted the policies
+/// with no errors at all (see [`run_val_test_reporting`]).
+pub fn run_val_test_checked_reporting(
+    custom_impl: &impl CedarTestImplementation,
+    schema: Schema,
+    policies: &PolicySet,
+    mode: ValidationMode,
+) -> Result<bool, String> {
+    let validator = Validator::new(schema.clone());
+    let (rust_res, _) = time_function(|| validator.validate(policies, mode));
+    let passed = rust_res.validation_passed();
+    let definitional_res = custom_impl.validate(&schema, policies, mode);
+    compare_validation_results_checked(
+        policies,
+        &schema,
+        ValidationComparisonMode::AgreeOnAll,
+        rust_res,
+        definitional_res,
+    )
+    .map(|()| passed)
+}
+
+/// The outcome of a validation comparison, with the known "action spelling" divergence told apart
+/// from real disagreements (see [`action_spelling_explains`]).
+#[derive(Debug, Clone)]
+pub enum ValOutcome {
+    /// The two validators agree; `strict_valid` is whether Rust accepted the policies.
+    Agree { strict_valid: bool },
+    /// Lean accepts, Rust rejects, and Rust accepts every action-substituted variant of the
+    /// policies. Not a violation; counted separately.
+    KnownActionSpelling(String),
+    /// Any other disagreement.
+    Violation(String),
+}
+
+/// [`run_val_test_checked_reporting`], classifying the one known divergence.
+///
+/// Lean's `typecheckPolicy` substitutes the `action` variable by the request's action literal
+/// before typechecking (`Validator.lean`, `substituteAction`); Rust keeps `Var::Action`, so
+/// capabilities (`hasTag`/`has` against `getTag`/`getAttr`) and `if` branches that spell the same
+/// action once as `action` and once as the literal differ for Rust only. A disagreement is
+/// `KnownActionSpelling` iff Lean accepted, Rust rejected, and Rust accepts the policies with
+/// `action` replaced by each action literal. Every other disagreement (and the opposite direction
+/// altogether) is a `Violation`.
+pub fn run_val_test_classified(
+    custom_impl: &impl CedarTestImplementation,
+    schema: Schema,
+    policies: &PolicySet,
+    mode: ValidationMode,
+) -> ValOutcome {
+    let validator = Validator::new(schema.clone());
+    let (rust_res, _) = time_function(|| validator.validate(policies, mode));
+    let passed = rust_res.validation_passed();
+    let rust_rejects = !rust_res
+        .validation_errors()
+        .all(|e| matches!(e, ValidationError::InvalidActionApplication(_)));
+    let definitional_res = custom_impl.validate(&schema, policies, mode);
+    let lean_accepts = matches!(&definitional_res, TestResult::Success(r) if r.validation_passed());
+    match compare_validation_results_checked(
+        policies,
+        &schema,
+        ValidationComparisonMode::AgreeOnAll,
+        rust_res,
+        definitional_res,
+    ) {
+        Ok(()) => ValOutcome::Agree { strict_valid: passed },
+        Err(msg) => {
+            if lean_accepts && rust_rejects && action_spelling_explains(&schema, policies, mode) {
+                ValOutcome::KnownActionSpelling(msg)
+            } else {
+                ValOutcome::Violation(msg)
+            }
+        }
+    }
+}
+
+/// Replace every `{"Var":"action"}` of an EST expression by the entity literal `lit`; returns
+/// whether there was one.
+fn subst_action_var(v: &mut serde_json::Value, lit: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::Object(m) => {
+            if m.len() == 1 && m.get("Var").and_then(Value::as_str) == Some("action") {
+                *v = lit.clone();
+                return true;
+            }
+            let mut found = false;
+            for (_, x) in m.iter_mut() {
+                found |= subst_action_var(x, lit);
+            }
+            found
+        }
+        Value::Array(a) => {
+            let mut found = false;
+            for x in a.iter_mut() {
+                found |= subst_action_var(x, lit);
+            }
+            found
+        }
+        _ => false,
+    }
+}
+
+/// Whether Rust accepts `policies` with each free `action` variable of the conditions replaced by
+/// an action literal, for every action of the schema (see [`run_val_test_classified`]).
+///
+/// For an action `A`, the variant keeps each policy whose action scope admits `A` (`A` is the
+/// scope's action, or a descendant of one of its actions), narrows its scope to `action == A`, and
+/// replaces `action` in its conditions by `A`: exactly what Lean typechecks in the request
+/// environments of `A`. A policy without an `action` variable is kept as it is, so a rejection
+/// that has another cause remains one. The answer is `false` (conservative: the disagreement stays
+/// a violation) when the policies have templates, when no policy mentions `action`, when a
+/// variant cannot be built, or when some action has no variant that can be tested.
+pub fn action_spelling_explains(schema: &Schema, policies: &PolicySet, mode: ValidationMode) -> bool {
+    use cedar_policy::{EntityUid, Policy};
+    use serde_json::{Value, json};
+    if policies.num_of_templates() != 0 {
+        return false;
+    }
+    let Ok(action_entities) = schema.action_entities() else {
+        return false;
+    };
+    let actions: Vec<EntityUid> = schema.actions().cloned().collect();
+    // (policy, its EST, whether its conditions mention `action`)
+    let mut ests: Vec<(&Policy, Value, bool)> = Vec::new();
+    for p in policies.policies() {
+        let Ok(est) = p.to_json() else { return false };
+        let mentions = est
+            .get("conditions")
+            .map(|c| subst_action_var(&mut c.clone(), &Value::Null))
+            .unwrap_or(false);
+        ests.push((p, est, mentions));
+    }
+    if !ests.iter().any(|(_, _, m)| *m) {
+        return false;
+    }
+    let uid_json = |u: &EntityUid| json!({"type": u.type_name().to_string(), "id": u.id().unescaped()});
+    let mut tested_any = false;
+    for a in &actions {
+        let lit = json!({"Value": {"__entity": uid_json(a)}});
+        let mut variant = PolicySet::new();
+        let mut changed = false;
+        for (p, est, mentions) in &ests {
+            if !*mentions {
+                if variant.add((*p).clone()).is_err() {
+                    return false;
+                }
+                continue;
+            }
+            // Does the policy's action scope admit `a`?
+            let scope = &est["action"];
+            let is_x = |x: &Value| -> bool {
+                x["type"].as_str() == Some(&a.type_name().to_string())
+                    && x["id"].as_str() == Some(a.id().unescaped().as_ref())
+            };
+            // `action in X` admits `X` and its descendants (`a`'s ancestors are the groups it is in).
+            let admits_in = |x: &Value| -> bool {
+                is_x(x)
+                    || action_entities
+                        .ancestors(a)
+                        .map(|mut it| {
+                            it.any(|u| {
+                                x["type"].as_str() == Some(&u.type_name().to_string())
+                                    && x["id"].as_str() == Some(u.id().unescaped().as_ref())
+                            })
+                        })
+                        .unwrap_or(false)
+            };
+            let admitted = match scope["op"].as_str() {
+                Some("All") => true,
+                Some("==") => is_x(&scope["entity"]),
+                Some("in") => match (scope.get("entity"), scope.get("entities")) {
+                    (Some(e), _) => admits_in(e),
+                    (_, Some(Value::Array(es))) => es.iter().any(admits_in),
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            if !admitted {
+                continue;
+            }
+            let mut est = est.clone();
+            est["action"] = json!({"op": "==", "entity": uid_json(a)});
+            if let Some(c) = est.get_mut("conditions") {
+                subst_action_var(c, &lit);
+            }
+            let Ok(np) = Policy::from_json(Some(p.id().clone()), est) else {
+                return false;
+            };
+            if variant.add(np).is_err() {
+                return false;
+            }
+            changed = true;
+        }
+        if !changed {
+            continue;
+        }
+        tested_any = true;
+        let res = Validator::new(schema.clone()).validate(&variant, mode);
+        if !res
+            .validation_errors()
+            .all(|e| matches!(e, ValidationError::InvalidActionApplication(_)))
+        {
+            return false;
+        }
+    }
+    tested_any
 }
 
 pub fn run_level_val_test(
@@ -182,6 +481,19 @@ pub fn run_level_val_test(
         rust_res,
         definitional_res,
     );
+}
+
+/// Characterize a schema for mismatch reporting: declared entity types vs.
+/// actions vs. action groups. This makes it obvious whether a type referenced
+/// in a policy (e.g. `name`) is a real declared entity type or only an action
+/// type — the distinction cedar-policy's validator enforces.
+fn schema_debug_repr(schema: &Schema) -> String {
+    let ets: Vec<String> = schema.entity_types().map(|e| e.to_string()).collect();
+    let acts: Vec<String> = schema.actions().map(|a| a.to_string()).collect();
+    let groups: Vec<String> = schema.action_groups().map(|a| a.to_string()).collect();
+    format!(
+        "entity_types: {ets:?}\nactions: {acts:?}\naction_groups: {groups:?}\n--- Debug ---\n{schema:?}"
+    )
 }
 
 fn compare_validation_results(
@@ -219,9 +531,9 @@ fn compare_validation_results(
                 // does the spec validator (B). So (A) ==> (B). By transitivity then, (A) ==> (C).
                 assert!(
                     definitional_res.validation_passed(),
-                    "Mismatch for Policies:\n{}\nSchema:\n{:?}\ncedar-policy response: {:?}\nTest engine response: {:?}\n",
-                    policies,
-                    schema,
+                    "Mismatch for Policies:\n{}\nSchema:\n{}\ncedar-policy response: {:?}\nTest engine response: {:?}\n",
+                    &policies,
+                    schema_debug_repr(schema),
                     miette::Report::new(rust_res),
                     definitional_res,
                 );
@@ -237,9 +549,9 @@ fn compare_validation_results(
                         }
                         assert!(
                             !definitional_res.validation_passed(),
-                            "Mismatch for Policies:\n{}\nSchema:\n{:?}\ncedar-policy response:\n{:?}\nTest engine response: {:?}\n",
-                            policies,
-                            schema,
+                            "Mismatch for Policies:\n{}\nSchema:\n{}\ncedar-policy response:\n{:?}\nTest engine response: {:?}\n",
+                            &policies,
+                            schema_debug_repr(schema),
                             miette::Report::new(rust_res),
                             definitional_res,
                         );
