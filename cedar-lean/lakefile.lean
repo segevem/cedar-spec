@@ -22,6 +22,9 @@ require "leanprover" / "doc-gen4" @ git "v4.36.0"
 
 require "leanprover-community" / "batteries" @ git "v4.36.0"
 
+-- Specimen derives the relational spec's generators (`CedarGen`), against Basalt
+require specimen from git "https://github.com/strata-org/specimen" @ "0e61b44e3fb3a5a45750cf64326ff56cde903b1f"
+
 package Cedar
 
 @[default_target]
@@ -52,6 +55,50 @@ lean_lib CedarProto where
 
 lean_lib CedarFFI where
   defaultFacets := #[LeanLib.staticFacet]
+
+/-- `--load-dynlib` for the compiled libraries of Specimen, Basalt and their dependencies that have
+been built (their `:dynlib` facets), so that the derivations and proofs run Specimen's and
+Basalt's tactics compiled; a library not built is left out, and its code is interpreted (the same
+results, more slowly). In dependency order. -/
+def nativeLibs : Array String := run_io do
+  let libs : Array String := #[
+    ".lake/packages/batteries/.lake/build/lib/libbatteries_Batteries.so",
+    ".lake/packages/Qq/.lake/build/lib/libQq_Qq.so",
+    ".lake/packages/aesop/.lake/build/lib/libaesop_Aesop.so",
+    ".lake/packages/proofwidgets/.lake/build/lib/libproofwidgets_ProofWidgets.so",
+    ".lake/packages/importGraph/.lake/build/lib/libimportGraph_ImportGraph.so",
+    ".lake/packages/LeanSearchClient/.lake/build/lib/libLeanSearchClient_LeanSearchClient.so",
+    ".lake/packages/plausible/.lake/build/lib/libplausible_Plausible.so",
+    ".lake/packages/mathlib/.lake/build/lib/libmathlib_Mathlib.so",
+    ".lake/packages/splitmix/.lake/build/lib/libsplitmix_SplitMixFFI.so",
+    ".lake/packages/splitmix/.lake/build/lib/libsplitmix_SplitMix.so",
+    ".lake/packages/basalt/.lake/build/lib/libbasalt_Basalt.so",
+    ".lake/packages/specimen/.lake/build/lib/libspecimen_Specimen.so"
+  ]
+  let mut args := #[]
+  for l in libs do
+    let p : System.FilePath := __dir__ / l
+    if ← p.pathExists then args := args.push s!"--load-dynlib={p}"
+  return args
+
+-- Generators for the relational spec, derived with Specimen. Not a default target.
+-- The Basalt emission flag has to be set for the whole library (Specimen's
+-- Docs/Specimen-Basalt-port.md, section 7.1); `weak.` because not every module imports Specimen.
+lean_lib CedarGen where
+  leanOptions := #[⟨`weak.specimen.emitBasalt, true⟩, ⟨`weak.specimen.matchTrees, true⟩]
+  moreLeanArgs := nativeLibs
+
+
+-- The proofs that the expression generators are sound and complete (`CedarGenProof.ExprGen`).
+lean_lib CedarGenProof where
+  roots := #[`CedarGenProof.ExprGen, `CedarGenProof.ExprGen.Setup, `CedarGenProof.ExprGen.Sound, `CedarGenProof.PolicyGen, `CedarGenProof.PolicyGenSound,
+    `CedarGenProof.ExprGen.Parts]
+  moreLeanArgs := nativeLibs
+
+-- The large components' parts, checked 24 at once, with 8 threads each.
+lean_lib CedarGenProofParts where
+  globs := #[.submodules `CedarGenProof.ExprGen.Parts, .submodules `CedarGenProof.ExprGen.Floors]
+  moreLeanArgs := nativeLibs.push "-j8"
 
 lean_exe CedarUnitTests where
   root := `UnitTest.Main
